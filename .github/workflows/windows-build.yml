@@ -1,0 +1,59 @@
+name: Windows release build
+
+on:
+  push:
+    branches: [ windows-build ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  win-build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: input-leap
+          submodules: recursive
+
+      - name: Download Bonjour SDK-like
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -Force -ItemType Directory -Path .\deps | Out-Null
+          Invoke-WebRequest 'https://github.com/nelsonjchen/mDNSResponder/releases/download/v2019.05.08.1/x64_RelWithDebInfo.zip' -OutFile 'deps\BonjourSDKLike.zip'
+          Expand-Archive .\deps\BonjourSDKLike.zip -DestinationPath .\deps\BonjourSDKLike
+          "BONJOUR_SDK_HOME=$env:GITHUB_WORKSPACE\deps\BonjourSDKLike" >> $env:GITHUB_ENV
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.6'
+          cache: true
+
+      - name: Configure
+        run: |
+          cmake -S input-leap -B build -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DQT_DEFAULT_MAJOR_VERSION=6 `
+            -DINPUTLEAP_VERSION_DESC=release `
+            -DDNSSD_LIB="$env:BONJOUR_SDK_HOME\Lib\x64\dnssd.lib" `
+            -DCMAKE_INSTALL_PREFIX="$env:GITHUB_WORKSPACE\build\input-leap-install"
+
+      - name: Build
+        run: cmake --build build --config Release --parallel --target install
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-files
+          path: build/input-leap-install
+          if-no-files-found: error
+
+      - name: Build the installer
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp .\build\installer-inno\input-leap.iss'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: build/installer-inno/bin
+          if-no-files-found: error
