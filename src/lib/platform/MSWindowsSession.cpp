@@ -131,12 +131,15 @@ MSWindowsSession::getUserToken(LPSECURITY_ATTRIBUTES security)
     }
 
     HANDLE newToken;
-    if (!DuplicateTokenEx(
+    BOOL duplicateRet = DuplicateTokenEx(
         sourceToken, TOKEN_ASSIGN_PRIMARY | TOKEN_ALL_ACCESS, security,
-        SecurityImpersonation, TokenPrimary, &newToken)) {
+        SecurityImpersonation, TokenPrimary, &newToken);
+    DWORD duplicateError = GetLastError();
+    CloseHandle(sourceToken);
 
+    if (!duplicateRet) {
         LOG_ERR("could not duplicate token");
-        throw std::runtime_error(error_code_to_string_windows(GetLastError()));
+        throw std::runtime_error(error_code_to_string_windows(duplicateError));
     }
 
     LOG_DEBUG("duplicated, new token: %i", newToken);

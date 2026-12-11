@@ -75,6 +75,7 @@ MSWindowsWatchdog::MSWindowsWatchdog(
     m_ipcServer(ipcServer),
     m_ipcLogOutputter(ipcLogOutputter),
     m_elevateProcess(false),
+    m_processInfo{},
     m_processFailures(0),
     m_processRunning(false),
     m_fileLogOutputter(nullptr),
@@ -123,10 +124,12 @@ MSWindowsWatchdog::duplicateProcessToken(HANDLE process, LPSECURITY_ATTRIBUTES s
     BOOL duplicateRet = DuplicateTokenEx(
         sourceToken, TOKEN_ASSIGN_PRIMARY | TOKEN_ALL_ACCESS, security,
         SecurityImpersonation, TokenPrimary, &newToken);
+    DWORD duplicateError = GetLastError();
+    CloseHandle(sourceToken);
 
     if (!duplicateRet) {
-        LOG_ERR("could not duplicate token %i", sourceToken);
-        throw std::runtime_error(error_code_to_string_windows(GetLastError()));
+        LOG_ERR("could not duplicate token");
+        throw std::runtime_error(error_code_to_string_windows(duplicateError));
     }
 
     LOG_DEBUG("duplicated, new token: %i", newToken);
@@ -149,7 +152,16 @@ MSWindowsWatchdog::getUserToken(LPSECURITY_ATTRIBUTES security)
             throw XMSWindowsWatchdogError("cannot get user token without winlogon.exe");
         }
 
-        return duplicateProcessToken(process, security);
+        HANDLE token;
+        try {
+            token = duplicateProcessToken(process, security);
+        }
+        catch (...) {
+            CloseHandle(process);
+            throw;
+        }
+        CloseHandle(process);
+        return token;
     } else {
         LOG_DEBUG("getting non-elevated token");
         return m_session.getUserToken(security);
@@ -175,8 +187,6 @@ void MSWindowsWatchdog::main_loop()
     if (!CreatePipe(&m_stdOutRead, &m_stdOutWrite, &saAttr, 0)) {
         throw std::runtime_error(error_code_to_string_windows(GetLastError()));
     }
-
-    ZeroMemory(&m_processInfo, sizeof(PROCESS_INFORMATION));
 
     while (m_monitoring) {
         try {
@@ -246,6 +256,7 @@ void MSWindowsWatchdog::main_loop()
         LOG_DEBUG("terminated running process on exit");
         shutdownProcess(m_processInfo.hProcess, m_processInfo.dwProcessId, 20);
     }
+    closeProcessHandles();
 
     LOG_DEBUG("watchdog main thread finished");
 }
@@ -253,9 +264,24 @@ void MSWindowsWatchdog::main_loop()
 bool
 MSWindowsWatchdog::isProcessActive()
 {
-    DWORD exitCode;
-    GetExitCodeProcess(m_processInfo.hProcess, &exitCode);
-    return exitCode == STILL_ACTIVE;
+    DWORD exitCode = 0;
+    return m_processInfo.hProcess != nullptr &&
+        GetExitCodeProcess(m_processInfo.hProcess, &exitCode) &&
+        exitCode == STILL_ACTIVE;
+}
+
+void
+MSWindowsWatchdog::closeProcessHandles()
+{
+    // windows keeps an exited process (and its threads) in memory for as long
+    // as a handle to it is open, so these must be closed before relaunching.
+    if (m_processInfo.hThread != nullptr) {
+        CloseHandle(m_processInfo.hThread);
+    }
+    if (m_processInfo.hProcess != nullptr) {
+        CloseHandle(m_processInfo.hProcess);
+    }
+    ZeroMemory(&m_processInfo, sizeof(PROCESS_INFORMATION));
 }
 
 void
@@ -278,6 +304,7 @@ MSWindowsWatchdog::startProcess()
         shutdownProcess(m_processInfo.hProcess, m_processInfo.dwProcessId, 20);
         m_processRunning = false;
     }
+    closeProcessHandles();
 
     m_session.updateActiveSession();
 
@@ -347,9 +374,6 @@ BOOL MSWindowsWatchdog::doStartProcessAsSelf(std::string& command)
 BOOL MSWindowsWatchdog::doStartProcessAsUser(std::string& command, HANDLE userToken,
                                              LPSECURITY_ATTRIBUTES sa)
 {
-    // clear, as we're reusing process info struct
-    ZeroMemory(&m_processInfo, sizeof(PROCESS_INFORMATION));
-
     STARTUPINFO si;
     ZeroMemory(&si, sizeof(STARTUPINFO));
     si.cb = sizeof(STARTUPINFO);
@@ -515,7 +539,10 @@ MSWindowsWatchdog::shutdownExistingProcesses()
                 _stricmp(entry.szExeFile, "InputLeaps.exe") == 0) {
 
                 HANDLE handle = OpenProcess(PROCESS_ALL_ACCESS, FALSE, entry.th32ProcessID);
-                shutdownProcess(handle, entry.th32ProcessID, 10);
+                if (handle != nullptr) {
+                    shutdownProcess(handle, entry.th32ProcessID, 10);
+                    CloseHandle(handle);
+                }
             }
         }
 

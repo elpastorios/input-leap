@@ -1,0 +1,1 @@
+Fix the Windows service leaking a process handle on every relaunch of the server or client, which could use up gigabytes of memory.
