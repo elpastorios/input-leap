@@ -1,0 +1,1 @@
+Store the server configuration used by the Windows service in the profile directory, so that it is no longer lost when temporary files are cleaned up.

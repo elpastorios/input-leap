@@ -726,8 +726,18 @@ QString MainWindow::configFilename()
     QString filename;
     if (ui_->m_pRadioInternalConfig->isChecked())
     {
-        // TODO: no need to use a temporary file, since we need it to
-        // be permanent (since it'll be used for Windows services, etc).
+#if defined(Q_OS_WIN)
+        // the Windows service stores this path and reuses it on every start, so
+        // the file must outlive both the GUI and any cleanup of the temp folder.
+        QDir profileDir(QString::fromStdString(inputleap::DataDirectories::profile().u8string()));
+        filename = profileDir.filePath("input-leap-server.conf");
+        if (!profileDir.mkpath(".") || !serverConfig().save(filename))
+        {
+            QMessageBox::critical(this, tr("Cannot write configuration file"),
+                                  tr("The configuration file required to start InputLeap can not be written."));
+            return "";
+        }
+#else
         m_pTempConfigFile = new QTemporaryFile();
         if (!m_pTempConfigFile->open())
         {
@@ -740,6 +750,7 @@ QString MainWindow::configFilename()
         filename = m_pTempConfigFile->fileName();
 
         m_pTempConfigFile->close();
+#endif
     }
     else
     {
@@ -834,11 +845,9 @@ void MainWindow::stop_cmd_app()
 
     set_connection_state(AppConnectionState::DISCONNECTED);
 
-    // HACK: deleting the object deletes the physical file, which is
-    // bad, since it could be in use by the Windows service!
-#if !defined(Q_OS_WIN)
+    // deletes the physical file too. always null on Windows, where the
+    // configuration is stored permanently for the service.
     delete m_pTempConfigFile;
-#endif
     m_pTempConfigFile = nullptr;
 
     // reset so that new connects cause auto-hide.
